@@ -934,6 +934,8 @@ $darkMode = $user['dark_mode'] ?? 0;
     }
 
     // ========== 加载消息 ==========
+    let lastMsgIds = '';
+    
     function loadMessages() {
         if (!currentChat) return;
         const url = currentChat.type === 'friend'
@@ -946,6 +948,12 @@ $darkMode = $user['dark_mode'] ?? 0;
                 if (!data.success) return;
                 const msgs = data.messages || [];
                 const container = document.getElementById('chatMessages');
+                
+                // 检查消息是否有变化
+                const currentIds = msgs.map(m => `${m.id}_${m.is_recalled}_${m.is_read}`).join(',');
+                if (currentIds === lastMsgIds) return; // 没变化不更新
+                lastMsgIds = currentIds;
+                
                 const wasAtBottom = container.scrollHeight - container.scrollTop <= container.clientHeight + 80;
 
                 if (lastMsgCount > 0 && msgs.length > lastMsgCount && !document.hasFocus()) {
