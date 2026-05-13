@@ -172,6 +172,8 @@ $darkMode = $user['dark_mode'] ?? 0;
         .msg-row.mine .reply-quote { background: rgba(255,255,255,0.15); }
         .msg-row .msg-image { max-width: 240px; border-radius: 12px; cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,0.1); transition: transform 0.3s; }
         .msg-row .msg-image:hover { transform: scale(1.05); }
+        .msg-row .file-msg { transition: transform 0.2s; }
+        .msg-row .file-msg:hover { transform: scale(1.02); }
         .msg-row .recall-text { font-size: 13px; color: var(--text-muted); font-style: italic; }
         
         /* 消息表情回应 */
@@ -204,6 +206,33 @@ $darkMode = $user['dark_mode'] ?? 0;
         .input-toolbar { display: flex; gap: 6px; margin-bottom: 8px; }
         .input-toolbar button { background: none; border: none; font-size: 20px; cursor: pointer; padding: 6px; border-radius: 6px; transition: background 0.2s; color: var(--text-secondary); min-width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: center; }
         .input-toolbar button:hover { background: var(--bg-hover); }
+        
+        /* @提及面板 */
+        .mention-panel { display: none; position: absolute; bottom: 100%; left: 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 8px; box-shadow: 0 4px 20px var(--shadow); z-index: 50; width: 280px; max-height: 200px; overflow-y: auto; }
+        .mention-panel.show { display: block; }
+        .mention-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer; border-radius: 8px; transition: background 0.15s; }
+        .mention-item:hover { background: var(--bg-active); }
+        .mention-item .mention-avatar { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 16px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: #fff; }
+        .mention-item .mention-name { font-size: 14px; color: var(--text-primary); }
+        
+        /* @提及高亮 */
+        .msg-row .bubble .mention { color: var(--accent); font-weight: 500; cursor: pointer; background: rgba(18,183,245,0.1); padding: 0 2px; border-radius: 3px; }
+        .msg-row.mine .bubble .mention { color: #fff; background: rgba(255,255,255,0.2); }
+        
+        /* 置顶消息 */
+        .pinned-msg { background: var(--bg-active); border-left: 3px solid var(--accent); padding: 10px 14px; margin-bottom: 12px; border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--text-secondary); }
+        .pinned-msg:hover { background: var(--bg-hover); }
+        .pinned-msg .pin-label { font-size: 11px; color: var(--accent); margin-bottom: 4px; }
+        
+        /* 消息免打扰 */
+        .muted-badge { font-size: 10px; color: var(--text-muted); margin-left: 4px; }
+        
+        /* 好友分组 */
+        .group-label { font-size: 12px; color: var(--text-muted); padding: 8px 14px 4px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.5px; }
+        
+        /* 正在输入提示 */
+        .typing-indicator { font-size: 12px; color: var(--accent); margin-left: 8px; animation: typingPulse 1.5s infinite; }
+        @keyframes typingPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
         .input-box { display: flex; gap: 10px; align-items: flex-end; }
         .input-box textarea { flex: 1; padding: 10px 14px; border: 2px solid var(--border); border-radius: 10px; font-size: 14px; resize: none; outline: none; font-family: inherit; height: 44px; max-height: 120px; transition: border-color 0.3s; background: var(--bg-card); color: var(--text-primary); }
         .input-box textarea:focus { border-color: var(--accent); }
@@ -381,11 +410,13 @@ $darkMode = $user['dark_mode'] ?? 0;
                 <button class="back-btn" onclick="goBack()">←</button>
                 <span class="chat-title" id="chatTitle"></span>
                 <span class="chat-subtitle" id="chatSubtitle"></span>
+                <span class="typing-indicator" id="typingIndicator" style="display:none;"></span>
                 <div class="header-actions">
                     <button id="headerSearchBtn" onclick="showSearchMsg()" title="搜索记录">🔍</button>
                     <button id="headerInfoBtn" onclick="showChatInfo()" title="详情">ℹ️</button>
                 </div>
             </div>
+            <div id="pinnedArea" class="pinned-msg" style="display:none;" onclick="unpinMessage()"></div>
             <div class="chat-messages" id="chatMessages" style="display:none;"></div>
             <div class="chat-input" id="chatInput" style="display:none;">
                 <div class="reply-preview" id="replyPreview">
@@ -395,9 +426,12 @@ $darkMode = $user['dark_mode'] ?? 0;
                 <div class="input-toolbar" style="position:relative;">
                     <button title="表情" onclick="toggleEmoji()">😊</button>
                     <button title="图片" onclick="document.getElementById('imageInput').click()">🖼️</button>
+                    <button title="文件" onclick="document.getElementById('fileInput').click()">📎</button>
+                    <button title="@提及" id="mentionBtn" onclick="toggleMention()" style="display:none;">@</button>
                     <div class="emoji-panel" id="emojiPanel">
                         <div class="emoji-grid" id="emojiGrid"></div>
                     </div>
+                    <div class="mention-panel" id="mentionPanel"></div>
                 </div>
                 <div class="input-box">
                     <textarea id="msgText" placeholder="输入消息..." onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
@@ -408,11 +442,13 @@ $darkMode = $user['dark_mode'] ?? 0;
     </div>
 
     <input type="file" id="imageInput" accept="image/*" onchange="sendImage(this)">
+    <input type="file" id="fileInput" onchange="sendFile(this)">
 
     <!-- 右键菜单 -->
     <div class="context-menu" id="contextMenu">
         <button onclick="contextAction('copy')">📋 复制</button>
         <button onclick="contextAction('reply')">↩️ 引用回复</button>
+        <button onclick="contextAction('pin')">📌 置顶</button>
         <div class="sep" id="contextSep"></div>
         <button class="danger" onclick="contextAction('recall')" id="contextRecall">🗑️ 撤回</button>
     </div>
@@ -589,6 +625,7 @@ $darkMode = $user['dark_mode'] ?? 0;
 
     function toggleEmoji() {
         document.getElementById('emojiPanel').classList.toggle('show');
+        document.getElementById('mentionPanel').classList.remove('show');
     }
 
     function insertEmoji(emoji) {
@@ -599,6 +636,88 @@ $darkMode = $user['dark_mode'] ?? 0;
         ta.focus();
         document.getElementById('emojiPanel').classList.remove('show');
     }
+    
+    // ========== @提及功能 ==========
+    let groupMembers = [];
+    
+    function toggleMention() {
+        const panel = document.getElementById('mentionPanel');
+        if (panel.classList.contains('show')) {
+            panel.classList.remove('show');
+        } else {
+            loadGroupMembers();
+            panel.classList.add('show');
+        }
+    }
+    
+    function loadGroupMembers() {
+        if (!currentChat || currentChat.type !== 'group') return;
+        fetch(`api.php?action=group_info&group_id=${currentChat.id}`)
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    groupMembers = data.members || [];
+                    renderMentionList(groupMembers);
+                }
+            });
+    }
+    
+    function renderMentionList(members) {
+        const panel = document.getElementById('mentionPanel');
+        panel.innerHTML = members.map(m => `
+            <div class="mention-item" onclick="insertMention('${escapeHtml(m.nickname)}', ${m.id})">
+                <div class="mention-avatar">${escapeHtml(m.avatar || '👤')}</div>
+                <div class="mention-name">${escapeHtml(m.nickname)}</div>
+            </div>
+        `).join('');
+    }
+    
+    function insertMention(name, userId) {
+        const ta = document.getElementById('msgText');
+        const start = ta.selectionStart;
+        const before = ta.value.slice(0, start);
+        const after = ta.value.slice(ta.selectionEnd);
+        
+        // 查找是否有@符号
+        const atIndex = before.lastIndexOf('@');
+        if (atIndex >= 0) {
+            ta.value = before.slice(0, atIndex) + `@${name} ` + after;
+        } else {
+            ta.value = before + `@${name} ` + after;
+        }
+        
+        ta.focus();
+        document.getElementById('mentionPanel').classList.remove('show');
+        
+        // 保存@的用户ID用于发送
+        if (!ta.dataset.mentions) ta.dataset.mentions = '{}';
+        const mentions = JSON.parse(ta.dataset.mentions);
+        mentions[name] = userId;
+        ta.dataset.mentions = JSON.stringify(mentions);
+    }
+    
+    // 检测输入@时自动弹出面板
+    document.getElementById('msgText').addEventListener('input', function(e) {
+        if (currentChat && currentChat.type === 'group') {
+            const val = this.value;
+            const cursorPos = this.selectionStart;
+            const textBefore = val.slice(0, cursorPos);
+            const atIndex = textBefore.lastIndexOf('@');
+            
+            if (atIndex >= 0 && atIndex === cursorPos - 1) {
+                // 刚输入@，显示面板
+                loadGroupMembers();
+                document.getElementById('mentionPanel').classList.add('show');
+            } else if (atIndex >= 0) {
+                // 输入@后面有文字，过滤成员
+                const query = textBefore.slice(atIndex + 1).toLowerCase();
+                const filtered = groupMembers.filter(m => 
+                    m.nickname.toLowerCase().includes(query)
+                );
+                renderMentionList(filtered);
+            }
+        }
+    });
 
     // ========== 头像选择器 ==========
     function initAvatarPicker() {
@@ -714,6 +833,45 @@ $darkMode = $user['dark_mode'] ?? 0;
             }).catch(()=>{});
     }
     setInterval(checkUnread, 3000);
+    
+    // ========== 正在输入提示 ==========
+    let typingTimer = null;
+    
+    function sendTypingStatus(isTyping) {
+        if (!currentChat) return;
+        fetch('api.php?action=typing', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                chat_type: currentChat.type,
+                chat_id: currentChat.id,
+                is_typing: isTyping ? 1 : 0
+            })
+        });
+    }
+    
+    function checkTypingStatus() {
+        if (!currentChat) return;
+        fetch(`api.php?action=check_typing&chat_type=${currentChat.type}&chat_id=${currentChat.id}`)
+            .then(r => r.json())
+            .then(data => {
+                const indicator = document.getElementById('typingIndicator');
+                if (data.success && data.typing && data.typing.length > 0) {
+                    indicator.textContent = `${data.typing.join(', ')} 正在输入...`;
+                    indicator.style.display = 'inline';
+                } else {
+                    indicator.style.display = 'none';
+                }
+            });
+    }
+    setInterval(checkTypingStatus, 2000);
+    
+    // 监听输入事件
+    document.getElementById('msgText').addEventListener('input', function() {
+        sendTypingStatus(true);
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(() => sendTypingStatus(false), 3000);
+    });
 
     // ========== 面板切换 ==========
     function showPanel(panel) {
@@ -750,6 +908,13 @@ $darkMode = $user['dark_mode'] ?? 0;
         document.getElementById('chatInput').style.display = 'block';
         document.getElementById('chatTitle').textContent = name;
         document.getElementById('chatSubtitle').textContent = type === 'friend' ? (status ? '🟢 在线' : '⚫ 离线') : '群聊';
+        
+        // 显示/隐藏@提及按钮
+        document.getElementById('mentionBtn').style.display = type === 'group' ? '' : 'none';
+        
+        // 清空@提及数据
+        const textarea = document.getElementById('msgText');
+        textarea.dataset.mentions = '{}';
 
         // 移动端隐藏列表
         if (window.innerWidth <= 768) {
@@ -762,6 +927,7 @@ $darkMode = $user['dark_mode'] ?? 0;
 
         cancelReply();
         loadMessages();
+        loadPinnedMessage();
         if (pollTimer) clearInterval(pollTimer);
         pollTimer = setInterval(loadMessages, 2000);
         document.getElementById('msgText').focus();
@@ -810,8 +976,36 @@ $darkMode = $user['dark_mode'] ?? 0;
         let content = '';
         if (m.image_url) {
             content = `<img class="msg-image" src="${escapeHtml(m.image_url)}" onclick="previewImage('${escapeHtml(m.image_url)}')" loading="lazy">`;
+        } else if (m.msg_type == 2 && m.file_url) {
+            // 文件消息
+            const fileSize = m.file_size ? formatFileSize(m.file_size) : '';
+            const fileName = m.file_name || '文件';
+            content = `<div class="file-msg" onclick="window.open('${escapeHtml(m.file_url)}')" style="display:flex;align-items:center;gap:10px;padding:8px;background:rgba(0,0,0,0.05);border-radius:8px;cursor:pointer;">
+                <span style="font-size:32px;">📄</span>
+                <div style="flex:1;min-width:0;">
+                    <div style="font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(fileName)}</div>
+                    <div style="font-size:12px;color:var(--text-muted);">${fileSize}</div>
+                </div>
+                <span style="font-size:20px;">⬇️</span>
+            </div>`;
         } else {
-            content = escapeHtml(m.content);
+            // 处理@提及高亮
+            let text = escapeHtml(m.content);
+            if (m.mentions) {
+                const mentions = typeof m.mentions === 'string' ? JSON.parse(m.mentions) : m.mentions;
+                if (Array.isArray(mentions)) {
+                    mentions.forEach(userId => {
+                        text = text.replace(/@([\u4e00-\u9fa5a-zA-Z0-9_]+)/g, '<span class="mention">@$1</span>');
+                    });
+                }
+            }
+            content = text;
+        }
+        
+        function formatFileSize(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
         }
 
         // 引用回复
@@ -831,7 +1025,6 @@ $darkMode = $user['dark_mode'] ?? 0;
         // 表情回应
         let reactionsHtml = '';
         if (m.reactions && Object.keys(m.reactions).length > 0) {
-            const reactionEmojis = {'👍':'赞','❤️':'爱','😂':'哈哈','😮':'哇','😢':'哭','😡':'怒'};
             reactionsHtml = `<div class="msg-reactions">`;
             for (const [emoji, users] of Object.entries(m.reactions)) {
                 const isMyReaction = users.includes(myId);
@@ -910,6 +1103,91 @@ $darkMode = $user['dark_mode'] ?? 0;
             row.addEventListener('touchmove', () => { clearTimeout(longPressTimer); });
         });
     }
+    
+    // ========== 置顶消息 ==========
+    let pinnedMsg = null;
+    
+    function loadPinnedMessage() {
+        if (!currentChat) return;
+        const url = currentChat.type === 'friend' 
+            ? `api.php?action=get_pinned&friend_id=${currentChat.id}`
+            : `api.php?action=get_pinned_group&group_id=${currentChat.id}`;
+        
+        fetch(url)
+            .then(r => r.json())
+            .then(data => {
+                if (data.success && data.pinned) {
+                    pinnedMsg = data.pinned;
+                    renderPinnedMessage();
+                } else {
+                    pinnedMsg = null;
+                    document.getElementById('pinnedArea').style.display = 'none';
+                }
+            });
+    }
+    
+    function renderPinnedMessage() {
+        const area = document.getElementById('pinnedArea');
+        if (!pinnedMsg) {
+            area.style.display = 'none';
+            return;
+        }
+        area.style.display = 'block';
+        area.innerHTML = `
+            <div class="pin-label">📌 置顶消息</div>
+            <div>${escapeHtml(pinnedMsg.content).substring(0, 100)}</div>
+        `;
+    }
+    
+    function pinMessage(msgId) {
+        const url = currentChat.type === 'friend' ? 'api.php?action=pin_message' : 'api.php?action=pin_group_message';
+        fetch(url, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ msg_id: msgId })
+        }).then(r => r.json()).then(data => {
+            if (data.success) loadPinnedMessage();
+        });
+    }
+    
+    function unpinMessage() {
+        const url = currentChat.type === 'friend' ? 'api.php?action=unpin_message' : 'api.php?action=unpin_group_message';
+        const payload = currentChat.type === 'friend' 
+            ? { friend_id: currentChat.id }
+            : { group_id: currentChat.id };
+        fetch(url, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(payload)
+        }).then(r => r.json()).then(data => {
+            if (data.success) {
+                pinnedMsg = null;
+                renderPinnedMessage();
+            }
+        });
+    }
+    
+    // ========== 免打扰功能 ==========
+    function toggleMute(chatType, chatId) {
+        fetch('api.php?action=toggle_mute', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ type: chatType, id: chatId })
+        }).then(r => r.json()).then(data => {
+            if (data.success) location.reload();
+        });
+    }
+    
+    // ========== 好友分组 ==========
+    function setFriendGroup(friendId, group) {
+        fetch('api.php?action=set_friend_group', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ friend_id: friendId, group })
+        }).then(r => r.json()).then(data => {
+            if (data.success) location.reload();
+        });
+    }
 
     // ========== 右键菜单 ==========
     function showContextMenu(x, y, row) {
@@ -951,6 +1229,8 @@ $darkMode = $user['dark_mode'] ?? 0;
             });
         } else if (action === 'reply') {
             startReply(contextMsg.id, contextMsg.content, contextMsg.sender_name);
+        } else if (action === 'pin') {
+            pinMessage(contextMsg.id);
         } else if (action === 'recall') {
             if (contextMsg.sender_id != myId) return;
             const msgTime = new Date(contextMsg.created).getTime();
@@ -990,6 +1270,14 @@ $darkMode = $user['dark_mode'] ?? 0;
 
         document.getElementById('sendBtn').disabled = true;
         const payload = { content };
+        
+        // 解析@提及
+        const mentions = textarea.dataset.mentions ? JSON.parse(textarea.dataset.mentions) : {};
+        const mentionIds = Object.values(mentions);
+        if (mentionIds.length > 0) {
+            payload.mentions = mentionIds;
+        }
+        
         if (currentChat.type === 'friend') {
             payload.receiver_id = currentChat.id;
             if (replyTo) payload.reply_id = replyTo.id;
@@ -1010,6 +1298,7 @@ $darkMode = $user['dark_mode'] ?? 0;
             if (data.success) {
                 textarea.value = '';
                 textarea.style.height = '44px';
+                textarea.dataset.mentions = '{}';
                 cancelReply();
                 loadMessages();
             }
@@ -1024,12 +1313,36 @@ $darkMode = $user['dark_mode'] ?? 0;
         if (currentChat.type === 'friend') {
             formData.append('receiver_id', currentChat.id);
         } else {
-            // 群图片用send_group_msg的image字段，或需要单独接口
-            // 先尝试send_image，如果是群需要不同处理
             formData.append('receiver_id', currentChat.id);
             formData.append('group_id', currentChat.id);
         }
         fetch('api.php?action=send_image', { method: 'POST', body: formData })
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) loadMessages();
+                else alert(data.message || '发送失败');
+            }).catch(() => alert('发送失败'));
+        input.value = '';
+    }
+    
+    // ========== 发送文件 ==========
+    function sendFile(input) {
+        if (!currentChat || !input.files[0]) return;
+        const file = input.files[0];
+        if (file.size > 20 * 1024 * 1024) {
+            alert('文件大小不能超过20MB');
+            input.value = '';
+            return;
+        }
+        const formData = new FormData();
+        formData.append('file', file);
+        if (currentChat.type === 'friend') {
+            formData.append('receiver_id', currentChat.id);
+        } else {
+            formData.append('receiver_id', currentChat.id);
+            formData.append('group_id', currentChat.id);
+        }
+        fetch('api.php?action=send_file', { method: 'POST', body: formData })
             .then(r => r.json())
             .then(data => {
                 if (data.success) loadMessages();

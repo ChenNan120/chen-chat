@@ -33,6 +33,12 @@ switch ($action) {
             // 添加 image_url 字段和表情回应
             foreach ($messages as &$m) {
                 if ($m['msg_type'] == 1) $m['image_url'] = $m['content'];
+                if ($m['msg_type'] == 2) {
+                    $fileInfo = json_decode($m['content'], true);
+                    $m['file_url'] = $fileInfo['url'] ?? '';
+                    $m['file_name'] = $fileInfo['name'] ?? '';
+                    $m['file_size'] = $fileInfo['size'] ?? 0;
+                }
                 // 获取表情回应
                 $reactStmt = $db->prepare("SELECT emoji, user_id FROM message_reactions WHERE message_id = ? AND msg_type = 'private'");
                 $reactStmt->execute([$m['id']]);
@@ -49,6 +55,12 @@ switch ($action) {
         // 添加 image_url 字段和表情回应
         foreach ($messages as &$m) {
             if ($m['msg_type'] == 1) $m['image_url'] = $m['content'];
+            if ($m['msg_type'] == 2) {
+                $fileInfo = json_decode($m['content'], true);
+                $m['file_url'] = $fileInfo['url'] ?? '';
+                $m['file_name'] = $fileInfo['name'] ?? '';
+                $m['file_size'] = $fileInfo['size'] ?? 0;
+            }
             // 获取表情回应
             $reactStmt = $db->prepare("SELECT emoji, user_id FROM message_reactions WHERE message_id = ? AND msg_type = 'private'");
             $reactStmt->execute([$m['id']]);
@@ -66,6 +78,7 @@ switch ($action) {
         $receiverId = intval($data['receiver_id'] ?? 0);
         $content = trim($data['content'] ?? '');
         $replyId = intval($data['reply_id'] ?? 0) ?: null;
+        $mentions = $data['mentions'] ?? [];
         
         if (!$receiverId || !$content) {
             echo json_encode(['success' => false, 'message' => '参数错误']);
@@ -80,8 +93,9 @@ switch ($action) {
             exit;
         }
         
-        $stmt = $db->prepare("INSERT INTO messages (sender_id, receiver_id, content, msg_type, reply_id) VALUES (?, ?, ?, 0, ?)");
-        $stmt->execute([$user['id'], $receiverId, $content, $replyId]);
+        $mentionsJson = !empty($mentions) ? json_encode($mentions) : null;
+        $stmt = $db->prepare("INSERT INTO messages (sender_id, receiver_id, content, msg_type, reply_id, mentions) VALUES (?, ?, ?, 0, ?, ?)");
+        $stmt->execute([$user['id'], $receiverId, $content, $replyId, $mentionsJson]);
         echo json_encode(['success' => true, 'msg_id' => $db->lastInsertId()]);
         break;
 
@@ -108,6 +122,43 @@ switch ($action) {
         $stmt = $db->prepare("INSERT INTO messages (sender_id, receiver_id, content, msg_type) VALUES (?, ?, ?, 1)");
         $stmt->execute([$user['id'], $receiverId, $dir . $filename]);
         echo json_encode(['success' => true, 'url' => $dir . $filename]);
+        break;
+        
+    case 'send_file':
+        if (!isset($_FILES['file'])) {
+            echo json_encode(['success' => false, 'message' => '没有文件']);
+            exit;
+        }
+        $receiverId = intval($_POST['receiver_id'] ?? 0);
+        $groupId = intval($_POST['group_id'] ?? 0);
+        $file = $_FILES['file'];
+        
+        if ($file['size'] > 20 * 1024 * 1024) {
+            echo json_encode(['success' => false, 'message' => '文件大小不能超过20MB']);
+            exit;
+        }
+        
+        $dir = 'uploads/files/';
+        if (!is_dir($dir)) mkdir($dir, 0755, true);
+        $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+        $filename = uniqid() . '.' . $ext;
+        move_uploaded_file($file['tmp_name'], $dir . $filename);
+        
+        $fileUrl = $dir . $filename;
+        $fileName = $file['name'];
+        $fileSize = $file['size'];
+        
+        // 存储文件信息为JSON
+        $content = json_encode(['url' => $fileUrl, 'name' => $fileName, 'size' => $fileSize]);
+        
+        if ($groupId) {
+            $stmt = $db->prepare("INSERT INTO group_messages (group_id, sender_id, content, msg_type) VALUES (?, ?, ?, 2)");
+            $stmt->execute([$groupId, $user['id'], $content]);
+        } else {
+            $stmt = $db->prepare("INSERT INTO messages (sender_id, receiver_id, content, msg_type) VALUES (?, ?, ?, 2)");
+            $stmt->execute([$user['id'], $receiverId, $content]);
+        }
+        echo json_encode(['success' => true, 'url' => $fileUrl, 'name' => $fileName, 'size' => $fileSize]);
         break;
 
     case 'recall':
@@ -293,17 +344,29 @@ switch ($action) {
             $stmt = $db->prepare("SELECT gm.*, u.nickname, u.avatar FROM group_messages gm JOIN users u ON gm.sender_id = u.id WHERE gm.group_id = ? ORDER BY gm.created_at DESC LIMIT 100");
             $stmt->execute([$groupId]);
             $messages = array_reverse($stmt->fetchAll());
-            // 添加 image_url 字段
+            // 添加 image_url 和 file 字段
             foreach ($messages as &$m) {
                 if ($m['msg_type'] == 1) $m['image_url'] = $m['content'];
+                if ($m['msg_type'] == 2) {
+                    $fileInfo = json_decode($m['content'], true);
+                    $m['file_url'] = $fileInfo['url'] ?? '';
+                    $m['file_name'] = $fileInfo['name'] ?? '';
+                    $m['file_size'] = $fileInfo['size'] ?? 0;
+                }
             }
             echo json_encode(['success' => true, 'messages' => $messages]);
             exit;
         }
         $messages = $stmt->fetchAll();
-        // 添加 image_url 字段
+        // 添加 image_url 和 file 字段
         foreach ($messages as &$m) {
             if ($m['msg_type'] == 1) $m['image_url'] = $m['content'];
+            if ($m['msg_type'] == 2) {
+                $fileInfo = json_decode($m['content'], true);
+                $m['file_url'] = $fileInfo['url'] ?? '';
+                $m['file_name'] = $fileInfo['name'] ?? '';
+                $m['file_size'] = $fileInfo['size'] ?? 0;
+            }
         }
         echo json_encode(['success' => true, 'messages' => $messages]);
         break;
@@ -313,6 +376,7 @@ switch ($action) {
         $groupId = intval($data['group_id'] ?? 0);
         $content = trim($data['content'] ?? '');
         $replyId = intval($data['reply_id'] ?? 0) ?: null;
+        $mentions = $data['mentions'] ?? [];
         
         if (!$groupId || !$content) {
             echo json_encode(['success' => false, 'message' => '参数错误']); exit;
@@ -323,8 +387,9 @@ switch ($action) {
         if (!$stmt->fetch()) {
             echo json_encode(['success' => false, 'message' => '无权限或已被禁言']); exit;
         }
-        $stmt = $db->prepare("INSERT INTO group_messages (group_id, sender_id, content, msg_type, reply_id) VALUES (?, ?, ?, 0, ?)");
-        $stmt->execute([$groupId, $user['id'], $content, $replyId]);
+        $mentionsJson = !empty($mentions) ? json_encode($mentions) : null;
+        $stmt = $db->prepare("INSERT INTO group_messages (group_id, sender_id, content, msg_type, reply_id, mentions) VALUES (?, ?, ?, 0, ?, ?)");
+        $stmt->execute([$groupId, $user['id'], $content, $replyId, $mentionsJson]);
         echo json_encode(['success' => true, 'msg_id' => $db->lastInsertId()]);
         break;
 
@@ -429,6 +494,139 @@ switch ($action) {
         $stmt = $db->prepare("SELECT * FROM messages WHERE content LIKE ? AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)) ORDER BY created_at DESC LIMIT 50");
         $stmt->execute(["%$q%", $user['id'], $friendId, $friendId, $user['id']]);
         echo json_encode(['success' => true, 'messages' => $stmt->fetchAll()]);
+        break;
+
+    // ============ 置顶消息 ============
+    case 'pin_message':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $msgId = intval($data['msg_id'] ?? 0);
+        
+        // 检查消息是否存在
+        $stmt = $db->prepare("SELECT id FROM messages WHERE id = ? AND (sender_id = ? OR receiver_id = ?)");
+        $stmt->execute([$msgId, $user['id'], $user['id']]);
+        if (!$stmt->fetch()) {
+            echo json_encode(['success' => false, 'message' => '消息不存在']); exit;
+        }
+        
+        // 获取对方ID
+        $stmt = $db->prepare("SELECT sender_id, receiver_id FROM messages WHERE id = ?");
+        $stmt->execute([$msgId]);
+        $msg = $stmt->fetch();
+        $friendId = $msg['sender_id'] == $user['id'] ? $msg['receiver_id'] : $msg['sender_id'];
+        
+        // 插入或更新置顶
+        $db->prepare("INSERT INTO pinned_messages (message_id, chat_type, chat_id, pinned_by) VALUES (?, 'private', ?, ?) ON DUPLICATE KEY UPDATE message_id = ?, pinned_by = ?")
+           ->execute([$msgId, $friendId, $user['id'], $msgId, $user['id']]);
+        echo json_encode(['success' => true]);
+        break;
+        
+    case 'pin_group_message':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $msgId = intval($data['msg_id'] ?? 0);
+        
+        // 检查消息是否存在
+        $stmt = $db->prepare("SELECT id FROM group_messages WHERE id = ? AND group_id IN (SELECT group_id FROM group_members WHERE user_id = ?)");
+        $stmt->execute([$msgId, $user['id']]);
+        if (!$stmt->fetch()) {
+            echo json_encode(['success' => false, 'message' => '消息不存在']); exit;
+        }
+        
+        $stmt = $db->prepare("SELECT group_id FROM group_messages WHERE id = ?");
+        $stmt->execute([$msgId]);
+        $msg = $stmt->fetch();
+        
+        $db->prepare("INSERT INTO pinned_messages (message_id, chat_type, chat_id, pinned_by) VALUES (?, 'group', ?, ?) ON DUPLICATE KEY UPDATE message_id = ?, pinned_by = ?")
+           ->execute([$msgId, $msg['group_id'], $user['id'], $msgId, $user['id']]);
+        echo json_encode(['success' => true]);
+        break;
+        
+    case 'get_pinned':
+        $friendId = intval($_GET['friend_id'] ?? 0);
+        $stmt = $db->prepare("SELECT m.* FROM pinned_messages p JOIN messages m ON p.message_id = m.id WHERE p.chat_type = 'private' AND p.chat_id = ? AND (m.sender_id = ? OR m.receiver_id = ?)");
+        $stmt->execute([$friendId, $user['id'], $user['id']]);
+        $pinned = $stmt->fetch();
+        echo json_encode(['success' => true, 'pinned' => $pinned]);
+        break;
+        
+    case 'get_pinned_group':
+        $groupId = intval($_GET['group_id'] ?? 0);
+        $stmt = $db->prepare("SELECT m.* FROM pinned_messages p JOIN group_messages m ON p.message_id = m.id WHERE p.chat_type = 'group' AND p.chat_id = ?");
+        $stmt->execute([$groupId]);
+        $pinned = $stmt->fetch();
+        echo json_encode(['success' => true, 'pinned' => $pinned]);
+        break;
+        
+    case 'unpin_message':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $friendId = intval($data['friend_id'] ?? 0);
+        $db->prepare("DELETE FROM pinned_messages WHERE chat_type = 'private' AND chat_id = ? AND pinned_by = ?")
+           ->execute([$friendId, $user['id']]);
+        echo json_encode(['success' => true]);
+        break;
+        
+    case 'unpin_group_message':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $groupId = intval($data['group_id'] ?? 0);
+        $db->prepare("DELETE FROM pinned_messages WHERE chat_type = 'group' AND chat_id = ? AND pinned_by = ?")
+           ->execute([$groupId, $user['id']]);
+        echo json_encode(['success' => true]);
+        break;
+
+    // ============ 免打扰 ============
+    case 'toggle_mute':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $targetType = $data['type'] ?? '';
+        $targetId = intval($data['id'] ?? 0);
+        
+        if (!in_array($targetType, ['friend', 'group']) || !$targetId) {
+            echo json_encode(['success' => false, 'message' => '参数错误']); exit;
+        }
+        
+        $stmt = $db->prepare("SELECT id, muted FROM mute_settings WHERE user_id = ? AND target_type = ? AND target_id = ?");
+        $stmt->execute([$user['id'], $targetType, $targetId]);
+        $existing = $stmt->fetch();
+        
+        if ($existing) {
+            $newMuted = $existing['muted'] ? 0 : 1;
+            $db->prepare("UPDATE mute_settings SET muted = ? WHERE id = ?")->execute([$newMuted, $existing['id']]);
+        } else {
+            $db->prepare("INSERT INTO mute_settings (user_id, target_type, target_id, muted) VALUES (?, ?, ?, 1)")
+               ->execute([$user['id'], $targetType, $targetId]);
+        }
+        echo json_encode(['success' => true]);
+        break;
+
+    // ============ 好友分组 ============
+    case 'set_friend_group':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $friendId = intval($data['friend_id'] ?? 0);
+        $groupName = trim($data['group'] ?? '默认分组');
+        
+        $db->prepare("INSERT INTO friend_groups (user_id, friend_id, group_name) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE group_name = ?")
+           ->execute([$user['id'], $friendId, $groupName, $groupName]);
+        echo json_encode(['success' => true]);
+        break;
+
+    // ============ 正在输入 ============
+    case 'typing':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $chatType = $data['chat_type'] ?? '';
+        $chatId = intval($data['chat_id'] ?? 0);
+        $isTyping = intval($data['is_typing'] ?? 0);
+        
+        $db->prepare("INSERT INTO typing_status (user_id, chat_type, chat_id, is_typing, last_update) VALUES (?, ?, ?, ?, NOW()) ON DUPLICATE KEY UPDATE is_typing = ?, last_update = NOW()")
+           ->execute([$user['id'], $chatType, $chatId, $isTyping, $isTyping]);
+        echo json_encode(['success' => true]);
+        break;
+        
+    case 'check_typing':
+        $chatType = $_GET['chat_type'] ?? '';
+        $chatId = intval($_GET['chat_id'] ?? 0);
+        
+        $stmt = $db->prepare("SELECT u.nickname FROM typing_status t JOIN users u ON t.user_id = u.id WHERE t.chat_type = ? AND t.chat_id = ? AND t.is_typing = 1 AND t.user_id != ? AND t.last_update > DATE_SUB(NOW(), INTERVAL 5 SECOND)");
+        $stmt->execute([$chatType, $chatId, $user['id']]);
+        $typingUsers = $stmt->fetchAll(PDO::FETCH_COLUMN);
+        echo json_encode(['success' => true, 'typing' => $typingUsers]);
         break;
 
     default:
