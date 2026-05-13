@@ -1,4 +1,4 @@
--- v2.0 升级 SQL - 仿QQ聊天系统
+-- v2.0 升级 SQL - 星河万里聊天系统
 
 -- 用户表新增字段
 ALTER TABLE users ADD COLUMN signature VARCHAR(200) DEFAULT '' AFTER avatar;

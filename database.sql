@@ -1,4 +1,4 @@
--- 仿QQ聊天系统 v2.0 数据库结构
+-- 星河万里聊天系统 v2.0 数据库结构
 -- 新增：群聊、消息撤回、已读回执、图片消息、个性签名、深色模式
 
 CREATE DATABASE IF NOT EXISTS qq_chat DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
