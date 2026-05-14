@@ -440,45 +440,98 @@ switch ($action) {
         $q = trim($_GET['q'] ?? '');
         if (!$q) { echo json_encode(['success' => true, 'groups' => []]); exit; }
         $stmt = $db->prepare("
-            SELECT g.id, g.name, g.avatar, g.description, g.is_public,
+            SELECT g.id, g.name, g.avatar, g.description,
                 (SELECT COUNT(*) FROM group_members WHERE group_id = g.id) as member_count,
                 (SELECT COUNT(*) FROM group_members WHERE group_id = g.id AND user_id = ?) as is_member
             FROM `groups` g
-            WHERE g.is_public = 1 AND (g.name LIKE ? OR g.description LIKE ?)
+            WHERE g.name LIKE ?
             ORDER BY member_count DESC
             LIMIT 20
         ");
-        $stmt->execute([$user['id'], "%$q%", "%$q%"]);
+        $stmt->execute([$user['id'], "%$q%"]);
         echo json_encode(['success' => true, 'groups' => $stmt->fetchAll()]);
         break;
 
-    // 加入公开群聊
+    // 申请加入群聊（需群主同意）
     case 'join_group':
         $data = json_decode(file_get_contents('php://input'), true);
         $groupId = intval($data['group_id'] ?? 0);
+        $msg = trim($data['message'] ?? '请求加入群聊');
         if (!$groupId) { echo json_encode(['success' => false, 'message' => '参数错误']); exit; }
-        // 检查群是否存在且公开
-        $stmt = $db->prepare("SELECT id, name, is_public, max_members FROM `groups` WHERE id = ?");
+        // 检查群是否存在
+        $stmt = $db->prepare("SELECT id, name, owner_id FROM `groups` WHERE id = ?");
         $stmt->execute([$groupId]);
         $group = $stmt->fetch();
         if (!$group) { echo json_encode(['success' => false, 'message' => '群聊不存在']); exit; }
-        if (!$group['is_public']) { echo json_encode(['success' => false, 'message' => '该群为私有群']); exit; }
         // 检查是否已在群中
         $stmt = $db->prepare("SELECT id FROM group_members WHERE group_id = ? AND user_id = ?");
         $stmt->execute([$groupId, $user['id']]);
         if ($stmt->fetch()) { echo json_encode(['success' => false, 'message' => '你已在群中']); exit; }
-        // 检查人数上限
-        $stmt = $db->prepare("SELECT COUNT(*) as cnt FROM group_members WHERE group_id = ?");
+        // 检查是否已有待处理请求
+        $stmt = $db->prepare("SELECT id FROM group_join_requests WHERE group_id = ? AND user_id = ? AND status = 0");
+        $stmt->execute([$groupId, $user['id']]);
+        if ($stmt->fetch()) { echo json_encode(['success' => false, 'message' => '已发送过申请，请等待审核']); exit; }
+        // 创建申请
+        $db->prepare("INSERT INTO group_join_requests (group_id, user_id, message) VALUES (?, ?, ?)")->execute([$groupId, $user['id'], $msg]);
+        echo json_encode(['success' => true, 'message' => '申请已发送，请等待群主审核']);
+        break;
+
+    // 获取群聊加入申请列表（群主/管理员）
+    case 'group_join_requests':
+        $groupId = intval($_GET['group_id'] ?? 0);
+        // 检查是否是群主或管理员
+        $stmt = $db->prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?");
+        $stmt->execute([$groupId, $user['id']]);
+        $member = $stmt->fetch();
+        if (!$member || $member['role'] < 1) { echo json_encode(['success' => false, 'message' => '无权限']); exit; }
+        $stmt = $db->prepare("
+            SELECT r.id, r.message, r.created_at, u.id as user_id, u.nickname, u.avatar
+            FROM group_join_requests r JOIN users u ON r.user_id = u.id
+            WHERE r.group_id = ? AND r.status = 0 ORDER BY r.created_at DESC
+        ");
         $stmt->execute([$groupId]);
-        $cnt = $stmt->fetch()['cnt'];
-        if ($cnt >= $group['max_members']) { echo json_encode(['success' => false, 'message' => '群人数已满']); exit; }
-        // 加入
-        $db->prepare("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)")->execute([$groupId, $user['id']]);
-        // 系统消息
-        $nickname = $user['nickname'];
-        $db->prepare("INSERT INTO group_messages (group_id, sender_id, content, msg_type) VALUES (?, 0, ?, 3)")
-           ->execute([$groupId, "{$nickname} 加入了群聊"]);
-        echo json_encode(['success' => true, 'message' => '已加入群聊']);
+        echo json_encode(['success' => true, 'requests' => $stmt->fetchAll()]);
+        break;
+
+    // 处理群聊加入申请
+    case 'handle_group_join':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $requestId = intval($data['request_id'] ?? 0);
+        $action = intval($data['action'] ?? 0); // 1=同意 2=拒绝
+        // 获取申请信息
+        $stmt = $db->prepare("SELECT r.*, g.owner_id FROM group_join_requests r JOIN `groups` g ON r.group_id = g.id WHERE r.id = ? AND r.status = 0");
+        $stmt->execute([$requestId]);
+        $req = $stmt->fetch();
+        if (!$req) { echo json_encode(['success' => false, 'message' => '申请不存在']); exit; }
+        // 检查权限（群主或管理员）
+        $stmt = $db->prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?");
+        $stmt->execute([$req['group_id'], $user['id']]);
+        $member = $stmt->fetch();
+        if (!$member || $member['role'] < 1) { echo json_encode(['success' => false, 'message' => '无权限']); exit; }
+        if ($action == 1) {
+            // 同意 - 检查人数上限
+            $stmt = $db->prepare("SELECT max_members FROM `groups` WHERE id = ?");
+            $stmt->execute([$req['group_id']]);
+            $group = $stmt->fetch();
+            $stmt = $db->prepare("SELECT COUNT(*) as cnt FROM group_members WHERE group_id = ?");
+            $stmt->execute([$req['group_id']]);
+            $cnt = $stmt->fetch()['cnt'];
+            if ($cnt >= $group['max_members']) {
+                $db->prepare("UPDATE group_join_requests SET status = 2 WHERE id = ?")->execute([$requestId]);
+                echo json_encode(['success' => false, 'message' => '群人数已满']); exit;
+            }
+            $db->prepare("UPDATE group_join_requests SET status = 1 WHERE id = ?")->execute([$requestId]);
+            $db->prepare("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)")->execute([$req['group_id'], $req['user_id']]);
+            // 系统消息
+            $stmt2 = $db->prepare("SELECT nickname FROM users WHERE id = ?");
+            $stmt2->execute([$req['user_id']]);
+            $nickname = $stmt2->fetch()['nickname'];
+            $db->prepare("INSERT INTO group_messages (group_id, sender_id, content, msg_type) VALUES (?, 0, ?, 3)")->execute([$req['group_id'], "{$nickname} 加入了群聊"]);
+            echo json_encode(['success' => true, 'message' => '已同意']);
+        } else {
+            $db->prepare("UPDATE group_join_requests SET status = 2 WHERE id = ?")->execute([$requestId]);
+            echo json_encode(['success' => true, 'message' => '已拒绝']);
+        }
         break;
 
     case 'add_group_member':
@@ -500,8 +553,110 @@ switch ($action) {
         $data = json_decode(file_get_contents('php://input'), true);
         $groupId = intval($data['group_id'] ?? 0);
         $notice = trim($data['notice'] ?? '');
-        $db->prepare("UPDATE `groups` SET notice = ? WHERE id = ? AND owner_id = ?")->execute([$notice, $groupId, $user['id']]);
+        // 群主或管理员可设置公告
+        $stmt = $db->prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?");
+        $stmt->execute([$groupId, $user['id']]);
+        $me = $stmt->fetch();
+        if (!$me || $me['role'] < 1) { echo json_encode(['success' => false, 'message' => '无权限']); exit; }
+        $db->prepare("UPDATE `groups` SET notice = ? WHERE id = ?")->execute([$notice, $groupId]);
         echo json_encode(['success' => true]);
+        break;
+
+    // 设置/取消管理员（群主操作）
+    case 'set_admin':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $groupId = intval($data['group_id'] ?? 0);
+        $targetId = intval($data['user_id'] ?? 0);
+        $isAdmin = intval($data['is_admin'] ?? 0); // 1=设为管理 0=取消管理
+        // 只有群主能操作
+        $stmt = $db->prepare("SELECT owner_id FROM `groups` WHERE id = ?");
+        $stmt->execute([$groupId]);
+        $group = $stmt->fetch();
+        if (!$group || $group['owner_id'] != $user['id']) { echo json_encode(['success' => false, 'message' => '只有群主可操作']); exit; }
+        if ($targetId == $user['id']) { echo json_encode(['success' => false, 'message' => '不能设置自己']); exit; }
+        $newRole = $isAdmin ? 1 : 0;
+        $db->prepare("UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ?")->execute([$newRole, $groupId, $targetId]);
+        echo json_encode(['success' => true, 'message' => $isAdmin ? '已设为管理员' : '已取消管理员']);
+        break;
+
+    // 踢出群成员（群主/管理员操作）
+    case 'kick_member':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $groupId = intval($data['group_id'] ?? 0);
+        $targetId = intval($data['user_id'] ?? 0);
+        if ($targetId == $user['id']) { echo json_encode(['success' => false, 'message' => '不能踢出自己']); exit; }
+        // 检查权限
+        $stmt = $db->prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?");
+        $stmt->execute([$groupId, $user['id']]);
+        $me = $stmt->fetch();
+        if (!$me || $me['role'] < 1) { echo json_encode(['success' => false, 'message' => '无权限']); exit; }
+        // 检查目标角色（管理员不能踢管理员，只能踢普通成员）
+        $stmt = $db->prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?");
+        $stmt->execute([$groupId, $targetId]);
+        $target = $stmt->fetch();
+        if (!$target) { echo json_encode(['success' => false, 'message' => '成员不存在']); exit; }
+        if ($me['role'] == 1 && $target['role'] >= 1) { echo json_encode(['success' => false, 'message' => '权限不足']); exit; }
+        $db->prepare("DELETE FROM group_members WHERE group_id = ? AND user_id = ?")->execute([$groupId, $targetId]);
+        // 系统消息
+        $stmt2 = $db->prepare("SELECT nickname FROM users WHERE id = ?");
+        $stmt2->execute([$targetId]);
+        $nickname = $stmt2->fetch()['nickname'];
+        $db->prepare("INSERT INTO group_messages (group_id, sender_id, content, msg_type) VALUES (?, 0, ?, 3)")->execute([$groupId, "{$nickname} 被移出了群聊"]);
+        echo json_encode(['success' => true, 'message' => '已踢出']);
+        break;
+
+    // 拉人进群（群主/管理员操作）
+    case 'invite_member':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $groupId = intval($data['group_id'] ?? 0);
+        $targetId = intval($data['user_id'] ?? 0);
+        // 检查权限
+        $stmt = $db->prepare("SELECT role FROM group_members WHERE group_id = ? AND user_id = ?");
+        $stmt->execute([$groupId, $user['id']]);
+        $me = $stmt->fetch();
+        if (!$me || $me['role'] < 1) { echo json_encode(['success' => false, 'message' => '无权限']); exit; }
+        // 检查是否已在群中
+        $stmt = $db->prepare("SELECT id FROM group_members WHERE group_id = ? AND user_id = ?");
+        $stmt->execute([$groupId, $targetId]);
+        if ($stmt->fetch()) { echo json_encode(['success' => false, 'message' => '对方已在群中']); exit; }
+        // 检查人数上限
+        $stmt = $db->prepare("SELECT max_members FROM `groups` WHERE id = ?");
+        $stmt->execute([$groupId]);
+        $group = $stmt->fetch();
+        $stmt = $db->prepare("SELECT COUNT(*) as cnt FROM group_members WHERE group_id = ?");
+        $stmt->execute([$groupId]);
+        $cnt = $stmt->fetch()['cnt'];
+        if ($cnt >= $group['max_members']) { echo json_encode(['success' => false, 'message' => '群人数已满']); exit; }
+        $db->prepare("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)")->execute([$groupId, $targetId]);
+        // 系统消息
+        $stmt2 = $db->prepare("SELECT nickname FROM users WHERE id = ?");
+        $stmt2->execute([$targetId]);
+        $nickname = $stmt2->fetch()['nickname'];
+        $db->prepare("INSERT INTO group_messages (group_id, sender_id, content, msg_type) VALUES (?, 0, ?, 3)")->execute([$groupId, "{$nickname} 被邀请加入了群聊"]);
+        echo json_encode(['success' => true, 'message' => '已邀请']);
+        break;
+
+    // 查看群成员资料
+    case 'member_profile':
+        $groupId = intval($_GET['group_id'] ?? 0);
+        $targetId = intval($_GET['user_id'] ?? 0);
+        // 检查是否同在群中
+        $stmt = $db->prepare("SELECT id FROM group_members WHERE group_id = ? AND user_id = ?");
+        $stmt->execute([$groupId, $user['id']]);
+        if (!$stmt->fetch()) { echo json_encode(['success' => false, 'message' => '无权限']); exit; }
+        $stmt = $db->prepare("
+            SELECT u.id, u.nickname, u.avatar, u.signature, u.status, u.last_login, gm.role, gm.joined_at, gm.remark
+            FROM users u JOIN group_members gm ON u.id = gm.user_id
+            WHERE gm.group_id = ? AND gm.user_id = ?
+        ");
+        $stmt->execute([$groupId, $targetId]);
+        $member = $stmt->fetch();
+        if (!$member) { echo json_encode(['success' => false, 'message' => '成员不存在']); exit; }
+        // 检查是否是好友
+        $stmt = $db->prepare("SELECT id FROM friends WHERE user_id = ? AND friend_id = ?");
+        $stmt->execute([$user['id'], $targetId]);
+        $member['is_friend'] = $stmt->fetch() ? 1 : 0;
+        echo json_encode(['success' => true, 'member' => $member]);
         break;
 
     // ============ 用户设置 ============

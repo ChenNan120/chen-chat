@@ -581,9 +581,43 @@ $darkMode = $user['dark_mode'] ?? 0;
             </div>
             <div style="font-size:13px;color:var(--text-muted);margin-bottom:8px;">成员列表</div>
             <div class="member-list" id="memberList"></div>
+            <div class="modal-btns" id="groupInfoActions"></div>
+        </div>
+    </div>
+
+    <!-- 群聊加入申请弹窗 -->
+    <div class="modal-overlay" id="joinRequestModal">
+        <div class="modal">
+            <h2>📋 加入申请</h2>
+            <div id="joinRequestList"></div>
             <div class="modal-btns">
-                <button class="btn-cancel" onclick="closeModal('groupInfoModal')">关闭</button>
-                <button style="flex:1;padding:12px;border:none;border-radius:8px;font-size:14px;cursor:pointer;background:var(--danger);color:#fff;" onclick="leaveGroup()">退出群聊</button>
+                <button class="btn-cancel" onclick="closeModal('joinRequestModal')">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 成员资料弹窗 -->
+    <div class="modal-overlay" id="memberProfileModal">
+        <div class="modal" style="text-align:center;">
+            <div id="memberProfileAvatar" style="font-size:48px;margin:10px 0;"></div>
+            <div id="memberProfileName" style="font-size:18px;font-weight:600;margin-bottom:4px;"></div>
+            <div id="memberProfileRole" style="font-size:12px;margin-bottom:8px;"></div>
+            <div id="memberProfileSignature" style="font-size:13px;color:var(--text-secondary);margin-bottom:12px;"></div>
+            <div id="memberProfileInfo" style="font-size:12px;color:var(--text-muted);margin-bottom:16px;"></div>
+            <div id="memberProfileActions" style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;"></div>
+            <div class="modal-btns">
+                <button class="btn-cancel" onclick="closeModal('memberProfileModal')">关闭</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 邀请成员弹窗 -->
+    <div class="modal-overlay" id="inviteMemberModal">
+        <div class="modal">
+            <h2>➕ 邀请成员</h2>
+            <div id="inviteFriendsList" style="max-height:300px;overflow-y:auto;"></div>
+            <div class="modal-btns">
+                <button class="btn-cancel" onclick="closeModal('inviteMemberModal')">关闭</button>
             </div>
         </div>
     </div>
@@ -1427,11 +1461,12 @@ $darkMode = $user['dark_mode'] ?? 0;
     // ========== 搜索群聊 ==========
     function searchGroups() {
         const q = document.getElementById('searchGroupInput').value.trim();
-        if (!q) return;
+        if (!q) { alert('请输入群名称'); return; }
+        const div = document.getElementById('searchGroupResults');
+        div.innerHTML = '<div style="text-align:center;padding:16px;color:var(--text-muted);">搜索中...</div>';
         fetch(`api.php?action=search_groups&q=${encodeURIComponent(q)}`)
-            .then(r => r.json())
+            .then(r => { if (!r.ok) throw new Error('HTTP '+r.status); return r.json(); })
             .then(data => {
-                const div = document.getElementById('searchGroupResults');
                 if (!data.groups || data.groups.length === 0) {
                     div.innerHTML = '<div style="text-align:center;padding:16px;color:var(--text-muted);">未找到群聊</div>';
                     return;
@@ -1447,35 +1482,89 @@ $darkMode = $user['dark_mode'] ?? 0;
                         </div>
                         ${g.is_member > 0
                             ? '<span style="padding:8px 14px;font-size:13px;color:var(--text-muted);">已加入</span>'
-                            : `<button class="btn-add" onclick="joinGroup(${g.id}, this)">加入</button>`}
+                            : `<button class="btn-add" onclick="joinGroup(${g.id}, this)">申请加入</button>`}
                     </div>
                 `).join('');
+            })
+            .catch(err => {
+                div.innerHTML = `<div style="text-align:center;padding:16px;color:var(--danger);">搜索失败: ${err.message}</div>`;
             });
     }
 
     function joinGroup(groupId, btn) {
+        const msg = prompt('请输入验证信息（可选）：', '请求加入群聊');
+        if (msg === null) return;
         btn.disabled = true;
-        btn.textContent = '加入中...';
+        btn.textContent = '发送中...';
         fetch('api.php?action=join_group', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ group_id: groupId })
+            body: JSON.stringify({ group_id: groupId, message: msg || '请求加入群聊' })
         })
         .then(r => r.json())
         .then(data => {
             if (data.success) {
-                btn.textContent = '已加入';
+                btn.textContent = '已申请';
                 btn.style.background = 'var(--success)';
-                setTimeout(() => location.reload(), 800);
             } else {
-                alert(data.message || '加入失败');
+                alert(data.message || '申请失败');
                 btn.disabled = false;
-                btn.textContent = '加入';
+                btn.textContent = '申请加入';
             }
         })
         .catch(() => {
             btn.disabled = false;
-            btn.textContent = '加入';
+            btn.textContent = '申请加入';
+        });
+    }
+
+    // ========== 群聊加入申请审核 ==========
+    function showGroupJoinRequests() {
+        if (!currentChat || currentChat.type !== 'group') return;
+        fetch(`api.php?action=group_join_requests&group_id=${currentChat.id}`)
+            .then(r => r.json())
+            .then(data => {
+                if (!data.success) { alert(data.message || '无权限'); return; }
+                const list = document.getElementById('joinRequestList');
+                if (!data.requests || data.requests.length === 0) {
+                    list.innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-faint);">暂无申请</div>';
+                } else {
+                    list.innerHTML = data.requests.map(r => `
+                        <div class="request-item" id="joinreq-${r.id}">
+                            <div style="width:40px;height:40px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:20px;background:var(--bg-active);">${escapeHtml(r.avatar)}</div>
+                            <div style="flex:1;min-width:0;">
+                                <div style="font-weight:500;">${escapeHtml(r.nickname)}</div>
+                                <div style="font-size:12px;color:var(--text-muted);">${escapeHtml(r.message || '请求加入群聊')}</div>
+                            </div>
+                            <div class="req-btns">
+                                <button class="btn-accept" onclick="handleGroupJoin(${r.id}, 1)">同意</button>
+                                <button class="btn-reject" onclick="handleGroupJoin(${r.id}, 2)">拒绝</button>
+                            </div>
+                        </div>
+                    `).join('');
+                }
+                document.getElementById('joinRequestModal').classList.add('show');
+            });
+    }
+
+    function handleGroupJoin(reqId, action) {
+        fetch('api.php?action=handle_group_join', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ request_id: reqId, action })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                document.getElementById(`joinreq-${reqId}`)?.remove();
+                const list = document.getElementById('joinRequestList');
+                if (!list.children.length) {
+                    list.innerHTML = '<div style="text-align:center;padding:20px;color:var(--text-faint);">暂无申请</div>';
+                }
+                if (action === 1) loadMessages();
+            } else {
+                alert(data.message || '操作失败');
+            }
         });
     }
 
@@ -1533,16 +1622,32 @@ $darkMode = $user['dark_mode'] ?? 0;
                     noticeDiv.style.display = 'none';
                 }
                 document.getElementById('groupNoticeInput').value = data.group?.notice || '';
+                window._groupData = data.group;
+                window._groupMembers = data.members || [];
+                const isOwner = data.group?.owner_id == myId;
+                const myRole = (data.members || []).find(m => m.user_id == myId)?.role || 0;
                 const list = document.getElementById('memberList');
                 list.innerHTML = (data.members || []).map(m => `
-                    <div class="member-item">
+                    <div class="member-item" style="cursor:pointer;" onclick="showMemberProfile(${m.user_id})">
                         <div class="member-avatar">${escapeHtml(m.avatar || '👤')}</div>
                         <div style="flex:1;">
                             <span style="font-size:14px;">${escapeHtml(m.nickname)}</span>
-                            ${m.role === 'admin' ? '<span style="font-size:11px;color:var(--accent);margin-left:6px;">管理员</span>' : ''}
+                            ${m.user_id == data.group?.owner_id ? '<span style="font-size:11px;color:var(--danger);margin-left:6px;">群主</span>' : m.role == 1 ? '<span style="font-size:11px;color:var(--accent);margin-left:6px;">管理员</span>' : ''}
                         </div>
+                        ${myRole >= 1 && m.user_id != myId && m.role < myRole ? `<div style="display:flex;gap:4px;">${isOwner && m.role != 2 ? `<button onclick="event.stopPropagation();toggleAdmin(${m.user_id},${m.role})" style="padding:4px 10px;border:1px solid var(--accent);background:none;color:var(--accent);border-radius:4px;font-size:11px;cursor:pointer;">${m.role == 1 ? '取消管理' : '设管理'}</button>` : ''}<button onclick="event.stopPropagation();kickMember(${m.user_id},'${escapeHtml(m.nickname)}')" style="padding:4px 10px;border:1px solid var(--danger);background:none;color:var(--danger);border-radius:4px;font-size:11px;cursor:pointer;">踢出</button></div>` : ''}
                     </div>
                 `).join('');
+                // 底部按钮根据权限显示
+                const actionsDiv = document.getElementById('groupInfoActions');
+                let actionsHtml = '<button class="btn-cancel" onclick="closeModal(\'groupInfoModal\')">关闭</button>';
+                if (myRole >= 1) {
+                    actionsHtml += '<button style="flex:1;padding:12px;border:none;border-radius:8px;font-size:14px;cursor:pointer;background:var(--accent);color:#fff;" onclick="closeModal(\'groupInfoModal\');showInviteMember();">邀请成员</button>';
+                    actionsHtml += '<button style="flex:1;padding:12px;border:none;border-radius:8px;font-size:14px;cursor:pointer;background:var(--accent);color:#fff;" onclick="closeModal(\'groupInfoModal\');showGroupJoinRequests();">加入申请</button>';
+                }
+                if (!isOwner) {
+                    actionsHtml += '<button style="flex:1;padding:12px;border:none;border-radius:8px;font-size:14px;cursor:pointer;background:var(--danger);color:#fff;" onclick="leaveGroup()">退出群聊</button>';
+                }
+                actionsDiv.innerHTML = actionsHtml;
                 document.getElementById('groupInfoModal').classList.add('show');
             });
     }
@@ -1573,6 +1678,114 @@ $darkMode = $user['dark_mode'] ?? 0;
         .then(r => r.json())
         .then(data => {
             if (data.success) location.reload();
+            else alert(data.message || '操作失败');
+        });
+    }
+
+    // ========== 成员资料 ==========
+    function showMemberProfile(userId) {
+        if (!currentChat || currentChat.type !== 'group') return;
+        fetch(`api.php?action=member_profile&group_id=${currentChat.id}&user_id=${userId}`)
+            .then(r => r.json())
+            .then(data => {
+                if (!data.success) { alert(data.message || '加载失败'); return; }
+                const m = data.member;
+                document.getElementById('memberProfileAvatar').textContent = m.avatar || '👤';
+                document.getElementById('memberProfileName').textContent = m.nickname;
+                const roleText = m.role == 2 ? '🔴 群主' : m.role == 1 ? '🔵 管理员' : '';
+                document.getElementById('memberProfileRole').textContent = roleText;
+                document.getElementById('memberProfileRole').style.color = m.role == 2 ? 'var(--danger)' : 'var(--accent)';
+                document.getElementById('memberProfileSignature').textContent = m.signature || '';
+                const statusText = m.status == 1 ? '🟢 在线' : '⚪ 离线';
+                const joinedText = m.joined_at ? '加入: ' + m.joined_at : '';
+                document.getElementById('memberProfileInfo').innerHTML = `${statusText}<br>${joinedText}`;
+                // 操作按钮
+                let actionsHtml = '';
+                if (m.is_friend) {
+                    actionsHtml += `<button class="btn-primary" style="padding:8px 16px;border:none;border-radius:6px;font-size:13px;cursor:pointer;" onclick="closeModal('memberProfileModal');startChat('friend',${m.id},'${escapeHtml(m.nickname)}','${escapeHtml(m.avatar || '👤')}')">发消息</button>`;
+                }
+                document.getElementById('memberProfileActions').innerHTML = actionsHtml;
+                document.getElementById('memberProfileModal').classList.add('show');
+            });
+    }
+
+    // ========== 踢出成员 ==========
+    function kickMember(userId, nickname) {
+        if (!confirm(`确定将 ${nickname} 踢出群聊？`)) return;
+        fetch('api.php?action=kick_member', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ group_id: currentChat.id, user_id: userId })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) { alert(data.message); showChatInfo(); }
+            else alert(data.message || '操作失败');
+        });
+    }
+
+    // ========== 设置/取消管理员 ==========
+    function toggleAdmin(userId, isAdmin) {
+        const action = isAdmin ? '取消管理员' : '设为管理员';
+        if (!confirm(`确定${action}？`)) return;
+        fetch('api.php?action=set_admin', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ group_id: currentChat.id, user_id: userId, is_admin: isAdmin ? 0 : 1 })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) { alert(data.message); showChatInfo(); }
+            else alert(data.message || '操作失败');
+        });
+    }
+
+    // ========== 邀请成员 ==========
+    function showInviteMember() {
+        if (!currentChat || currentChat.type !== 'group') return;
+        // 获取好友列表（排除已在群中的）
+        fetch(`api.php?action=group_info&group_id=${currentChat.id}`)
+            .then(r => r.json())
+            .then(data => {
+                if (!data.success) return;
+                const memberIds = (data.members || []).map(m => m.user_id);
+                // 用左侧好友列表数据
+                const friendItems = document.querySelectorAll('.friend-item');
+                let html = '';
+                friendItems.forEach(item => {
+                    const fid = parseInt(item.dataset.id);
+                    const fname = item.querySelector('.name')?.textContent || '';
+                    const favatar = item.querySelector('.avatar')?.textContent || '👤';
+                    if (memberIds.includes(fid)) {
+                        html += `<div style="display:flex;align-items:center;gap:10px;padding:10px;border-radius:8px;opacity:0.5;">
+                            <div style="font-size:20px;">${favatar}</div>
+                            <div style="flex:1;font-size:14px;">${escapeHtml(fname)}</div>
+                            <span style="font-size:12px;color:var(--text-muted);">已在群中</span>
+                        </div>`;
+                    } else {
+                        html += `<div style="display:flex;align-items:center;gap:10px;padding:10px;border-radius:8px;cursor:pointer;" onmouseover="this.style.background='var(--bg-hover)'" onmouseout="this.style.background=''" onclick="inviteMember(${fid},'${escapeHtml(fname)}')">
+                            <div style="font-size:20px;">${favatar}</div>
+                            <div style="flex:1;font-size:14px;">${escapeHtml(fname)}</div>
+                            <button style="padding:6px 12px;background:var(--accent);color:#fff;border:none;border-radius:6px;font-size:12px;cursor:pointer;">邀请</button>
+                        </div>`;
+                    }
+                });
+                if (!html) html = '<div style="text-align:center;padding:20px;color:var(--text-muted);">暂无好友可邀请</div>';
+                document.getElementById('inviteFriendsList').innerHTML = html;
+                document.getElementById('inviteMemberModal').classList.add('show');
+            });
+    }
+
+    function inviteMember(userId, nickname) {
+        if (!confirm(`确定邀请 ${nickname} 加入群聊？`)) return;
+        fetch('api.php?action=invite_member', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ group_id: currentChat.id, user_id: userId })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) { alert(data.message); closeModal('inviteMemberModal'); }
             else alert(data.message || '操作失败');
         });
     }
