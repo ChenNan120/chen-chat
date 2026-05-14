@@ -23,7 +23,7 @@ $friends = $stmt->fetchAll();
 // 群列表
 $stmt = $db->prepare("
     SELECT g.id, g.name, g.avatar, g.notice,
-        (SELECT COUNT(*) FROM group_messages gm WHERE gm.group_id = g.id AND gm.id > COALESCE((SELECT last_read_msg_id FROM group_members WHERE group_id = g.id AND user_id = ?), 0)) as unread
+        (SELECT COUNT(*) FROM group_messages msg WHERE msg.group_id = g.id AND msg.id > COALESCE((SELECT gm2.last_read_msg_id FROM group_members gm2 WHERE gm2.group_id = g.id AND gm2.user_id = ?), 0)) as unread
     FROM `groups` g JOIN group_members gm ON g.id = gm.group_id WHERE gm.user_id = ?
     ORDER BY g.id DESC
 ");
@@ -514,6 +514,13 @@ $darkMode = $user['dark_mode'] ?? 0;
             <div class="modal-btns">
                 <button class="btn-cancel" onclick="closeModal('addFriendModal')">关闭</button>
                 <button class="btn-primary" onclick="searchUsers()">搜索</button>
+            </div>
+            <hr style="margin:16px 0;border:none;border-top:1px solid var(--border);">
+            <h2>🔎 搜索加入群聊</h2>
+            <input type="text" id="searchGroupInput" placeholder="输入群名称搜索" onkeydown="if(event.key==='Enter')searchGroups()">
+            <div id="searchGroupResults"></div>
+            <div class="modal-btns" style="margin-bottom:0;">
+                <button class="btn-primary" onclick="searchGroups()">搜索群聊</button>
             </div>
             <hr style="margin:16px 0;border:none;border-top:1px solid var(--border);">
             <h2>👥 创建群聊</h2>
@@ -1022,12 +1029,20 @@ $darkMode = $user['dark_mode'] ?? 0;
             replyHtml = `<div class="reply-quote" title="${escapeHtml(m.reply_content)}">${escapeHtml(m.reply_name || '消息')}: ${escapeHtml(m.reply_content.substring(0, 40))}</div>`;
         }
 
-        // 已读状态（仅自己的私聊消息）
+        // 已读状态
         let readHtml = '';
         if (isMine && currentChat.type === 'friend') {
             const readClass = m.is_read ? 'read' : 'unread';
             const readIcon = m.is_read ? '✓✓' : '✓';
             readHtml = `<span class="msg-read-status ${readClass}">${readIcon}</span>`;
+        } else if (isMine && currentChat.type === 'group') {
+            const readCount = m.read_count || 0;
+            const totalMembers = m.total_members || 1;
+            if (readCount > 0) {
+                readHtml = `<span class="msg-read-status read">✓✓ ${readCount}人已读</span>`;
+            } else {
+                readHtml = `<span class="msg-read-status unread">✓ 已发送</span>`;
+            }
         }
 
         // 表情回应
@@ -1407,6 +1422,61 @@ $darkMode = $user['dark_mode'] ?? 0;
         })
         .then(r => r.json())
         .then(data => alert(data.message || (data.success ? '请求已发送' : '操作失败')));
+    }
+
+    // ========== 搜索群聊 ==========
+    function searchGroups() {
+        const q = document.getElementById('searchGroupInput').value.trim();
+        if (!q) return;
+        fetch(`api.php?action=search_groups&q=${encodeURIComponent(q)}`)
+            .then(r => r.json())
+            .then(data => {
+                const div = document.getElementById('searchGroupResults');
+                if (!data.groups || data.groups.length === 0) {
+                    div.innerHTML = '<div style="text-align:center;padding:16px;color:var(--text-muted);">未找到群聊</div>';
+                    return;
+                }
+                div.innerHTML = data.groups.map(g => `
+                    <div class="search-result">
+                        <div style="font-size:24px;">${escapeHtml(g.avatar || '👥')}</div>
+                        <div style="flex:1;min-width:0;">
+                            <div style="font-weight:500;">${escapeHtml(g.name)}</div>
+                            <div style="font-size:12px;color:var(--text-muted);">
+                                ${g.description ? escapeHtml(g.description).substring(0, 30) + ' · ' : ''}${g.member_count}人
+                            </div>
+                        </div>
+                        ${g.is_member > 0
+                            ? '<span style="padding:8px 14px;font-size:13px;color:var(--text-muted);">已加入</span>'
+                            : `<button class="btn-add" onclick="joinGroup(${g.id}, this)">加入</button>`}
+                    </div>
+                `).join('');
+            });
+    }
+
+    function joinGroup(groupId, btn) {
+        btn.disabled = true;
+        btn.textContent = '加入中...';
+        fetch('api.php?action=join_group', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ group_id: groupId })
+        })
+        .then(r => r.json())
+        .then(data => {
+            if (data.success) {
+                btn.textContent = '已加入';
+                btn.style.background = 'var(--success)';
+                setTimeout(() => location.reload(), 800);
+            } else {
+                alert(data.message || '加入失败');
+                btn.disabled = false;
+                btn.textContent = '加入';
+            }
+        })
+        .catch(() => {
+            btn.disabled = false;
+            btn.textContent = '加入';
+        });
     }
 
     // ========== 好友请求 ==========

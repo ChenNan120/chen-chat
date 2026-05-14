@@ -224,8 +224,8 @@ switch ($action) {
         // 群未读
         $gstmt = $db->prepare("
             SELECT g.id, g.name, g.avatar,
-                (SELECT COUNT(*) FROM group_messages gm WHERE gm.group_id = g.id AND gm.sender_id != ? AND gm.id > COALESCE((SELECT message_id FROM group_read gr WHERE gr.user_id = ? AND gr.message_id = gm.id), 0)) as unread
-            FROM `groups` g JOIN group_members gm2 ON g.id = gm2.group_id WHERE gm2.user_id = ?
+                (SELECT COUNT(*) FROM group_messages msg WHERE msg.group_id = g.id AND msg.sender_id != ? AND msg.id > COALESCE((SELECT gm2.last_read_msg_id FROM group_members gm2 WHERE gm2.group_id = g.id AND gm2.user_id = ?), 0)) as unread
+            FROM `groups` g JOIN group_members gm3 ON g.id = gm3.group_id WHERE gm3.user_id = ?
         ");
         $gstmt->execute([$user['id'], $user['id'], $user['id']]);
         echo json_encode(['success' => true, 'friends' => $stmt->fetchAll(), 'groups' => $gstmt->fetchAll()]);
@@ -313,8 +313,8 @@ switch ($action) {
         }
         $db->prepare("INSERT INTO `groups` (name, owner_id) VALUES (?, ?)")->execute([$name, $user['id']]);
         $groupId = $db->lastInsertId();
-        // 群主加入
-        $db->prepare("INSERT INTO group_members (group_id, user_id, role) VALUES (?, ?, 2)")->execute([$groupId, $user['id']]);
+        // 群主加入（last_read_msg_id=0，创建时无消息）
+        $db->prepare("INSERT INTO group_members (group_id, user_id, role, last_read_msg_id) VALUES (?, ?, 2, 0)")->execute([$groupId, $user['id']]);
         // 其他成员
         foreach ($members as $mid) {
             $mid = intval($mid);
@@ -329,13 +329,29 @@ switch ($action) {
         $groupId = intval($_GET['group_id'] ?? 0);
         $after = intval($_GET['after'] ?? 0);
         
-        // 标记已读
-        $stmt = $db->prepare("SELECT id FROM group_messages WHERE group_id = ? AND sender_id != ?");
-        $stmt->execute([$groupId, $user['id']]);
-        $unreadIds = $stmt->fetchAll(PDO::FETCH_COLUMN);
-        foreach ($unreadIds as $mid) {
-            $db->prepare("INSERT IGNORE INTO group_read (message_id, user_id) VALUES (?, ?)")->execute([$mid, $user['id']]);
+        // 获取当前最大消息ID用于标记已读
+        $maxStmt = $db->prepare("SELECT MAX(id) as max_id FROM group_messages WHERE group_id = ?");
+        $maxStmt->execute([$groupId]);
+        $maxRow = $maxStmt->fetch();
+        $maxMsgId = $maxRow['max_id'] ?: 0;
+        
+        // 更新最后已读消息ID
+        if ($maxMsgId > 0) {
+            $db->prepare("UPDATE group_members SET last_read_msg_id = ? WHERE group_id = ? AND user_id = ? AND last_read_msg_id < ?")
+               ->execute([$maxMsgId, $groupId, $user['id'], $maxMsgId]);
+            // 同时写入group_read表（兼容）
+            $stmt = $db->prepare("SELECT id FROM group_messages WHERE group_id = ? AND sender_id != ? AND id > COALESCE((SELECT last_read_msg_id FROM group_members WHERE group_id = ? AND user_id = ?), 0)");
+            $stmt->execute([$groupId, $user['id'], $groupId, $user['id']]);
+            $unreadIds = $stmt->fetchAll(PDO::FETCH_COLUMN);
+            foreach ($unreadIds as $mid) {
+                $db->prepare("INSERT IGNORE INTO group_read (message_id, user_id) VALUES (?, ?)")->execute([$mid, $user['id']]);
+            }
         }
+        
+        // 获取群成员数（用于计算已读比例）
+        $memberCountStmt = $db->prepare("SELECT COUNT(*) FROM group_members WHERE group_id = ?");
+        $memberCountStmt->execute([$groupId]);
+        $totalMembers = $memberCountStmt->fetchColumn();
         
         if ($after > 0) {
             $stmt = $db->prepare("SELECT gm.*, u.nickname, u.avatar FROM group_messages gm JOIN users u ON gm.sender_id = u.id WHERE gm.group_id = ? AND gm.id > ? ORDER BY gm.created_at ASC LIMIT 100");
@@ -343,22 +359,16 @@ switch ($action) {
         } else {
             $stmt = $db->prepare("SELECT gm.*, u.nickname, u.avatar FROM group_messages gm JOIN users u ON gm.sender_id = u.id WHERE gm.group_id = ? ORDER BY gm.created_at DESC LIMIT 100");
             $stmt->execute([$groupId]);
-            $messages = array_reverse($stmt->fetchAll());
-            // 添加 image_url 和 file 字段
-            foreach ($messages as &$m) {
-                if ($m['msg_type'] == 1) $m['image_url'] = $m['content'];
-                if ($m['msg_type'] == 2) {
-                    $fileInfo = json_decode($m['content'], true);
-                    $m['file_url'] = $fileInfo['url'] ?? '';
-                    $m['file_name'] = $fileInfo['name'] ?? '';
-                    $m['file_size'] = $fileInfo['size'] ?? 0;
-                }
-            }
-            echo json_encode(['success' => true, 'messages' => $messages]);
-            exit;
         }
         $messages = $stmt->fetchAll();
-        // 添加 image_url 和 file 字段
+        $messages = $after > 0 ? $messages : array_reverse($messages);
+        
+        // 获取所有成员的最后已读消息ID（用于计算已读人数）
+        $readStmt = $db->prepare("SELECT user_id, last_read_msg_id FROM group_members WHERE group_id = ? AND user_id != ?");
+        $readStmt->execute([$groupId, $user['id']]);
+        $readPositions = $readStmt->fetchAll();
+        
+        // 添加 image_url、file、read_count 字段
         foreach ($messages as &$m) {
             if ($m['msg_type'] == 1) $m['image_url'] = $m['content'];
             if ($m['msg_type'] == 2) {
@@ -367,6 +377,13 @@ switch ($action) {
                 $m['file_name'] = $fileInfo['name'] ?? '';
                 $m['file_size'] = $fileInfo['size'] ?? 0;
             }
+            // 计算已读人数
+            $readCount = 0;
+            foreach ($readPositions as $rp) {
+                if ($rp['last_read_msg_id'] >= $m['id']) $readCount++;
+            }
+            $m['read_count'] = $readCount;
+            $m['total_members'] = $totalMembers;
         }
         echo json_encode(['success' => true, 'messages' => $messages]);
         break;
@@ -416,6 +433,52 @@ switch ($action) {
         $stmt = $db->prepare("SELECT g.* FROM `groups` g JOIN group_members gm ON g.id = gm.group_id WHERE gm.user_id = ?");
         $stmt->execute([$user['id']]);
         echo json_encode(['success' => true, 'groups' => $stmt->fetchAll()]);
+        break;
+
+    // 搜索公开群聊
+    case 'search_groups':
+        $q = trim($_GET['q'] ?? '');
+        if (!$q) { echo json_encode(['success' => true, 'groups' => []]); exit; }
+        $stmt = $db->prepare("
+            SELECT g.id, g.name, g.avatar, g.description, g.is_public,
+                (SELECT COUNT(*) FROM group_members WHERE group_id = g.id) as member_count,
+                (SELECT COUNT(*) FROM group_members WHERE group_id = g.id AND user_id = ?) as is_member
+            FROM `groups` g
+            WHERE g.is_public = 1 AND (g.name LIKE ? OR g.description LIKE ?)
+            ORDER BY member_count DESC
+            LIMIT 20
+        ");
+        $stmt->execute([$user['id'], "%$q%", "%$q%"]);
+        echo json_encode(['success' => true, 'groups' => $stmt->fetchAll()]);
+        break;
+
+    // 加入公开群聊
+    case 'join_group':
+        $data = json_decode(file_get_contents('php://input'), true);
+        $groupId = intval($data['group_id'] ?? 0);
+        if (!$groupId) { echo json_encode(['success' => false, 'message' => '参数错误']); exit; }
+        // 检查群是否存在且公开
+        $stmt = $db->prepare("SELECT id, name, is_public, max_members FROM `groups` WHERE id = ?");
+        $stmt->execute([$groupId]);
+        $group = $stmt->fetch();
+        if (!$group) { echo json_encode(['success' => false, 'message' => '群聊不存在']); exit; }
+        if (!$group['is_public']) { echo json_encode(['success' => false, 'message' => '该群为私有群']); exit; }
+        // 检查是否已在群中
+        $stmt = $db->prepare("SELECT id FROM group_members WHERE group_id = ? AND user_id = ?");
+        $stmt->execute([$groupId, $user['id']]);
+        if ($stmt->fetch()) { echo json_encode(['success' => false, 'message' => '你已在群中']); exit; }
+        // 检查人数上限
+        $stmt = $db->prepare("SELECT COUNT(*) as cnt FROM group_members WHERE group_id = ?");
+        $stmt->execute([$groupId]);
+        $cnt = $stmt->fetch()['cnt'];
+        if ($cnt >= $group['max_members']) { echo json_encode(['success' => false, 'message' => '群人数已满']); exit; }
+        // 加入
+        $db->prepare("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)")->execute([$groupId, $user['id']]);
+        // 系统消息
+        $nickname = $user['nickname'];
+        $db->prepare("INSERT INTO group_messages (group_id, sender_id, content, msg_type) VALUES (?, 0, ?, 3)")
+           ->execute([$groupId, "{$nickname} 加入了群聊"]);
+        echo json_encode(['success' => true, 'message' => '已加入群聊']);
         break;
 
     case 'add_group_member':

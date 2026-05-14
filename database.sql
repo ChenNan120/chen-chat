@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS `groups` (
     avatar VARCHAR(10) DEFAULT '👥',
     owner_id INT NOT NULL,
     notice TEXT DEFAULT NULL COMMENT '群公告',
+    is_public TINYINT DEFAULT 1 COMMENT '是否公开可搜索',
+    description VARCHAR(200) DEFAULT '' COMMENT '群描述',
     max_members INT DEFAULT 50,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
@@ -80,6 +82,7 @@ CREATE TABLE IF NOT EXISTS group_members (
     role TINYINT DEFAULT 0 COMMENT '0=普通 1=管理员 2=群主',
     remark VARCHAR(50) DEFAULT '' COMMENT '群内昵称',
     muted TINYINT DEFAULT 0 COMMENT '是否禁言',
+    last_read_msg_id INT DEFAULT 0 COMMENT '最后已读消息ID',
     joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uk_member (group_id, user_id),
     FOREIGN KEY (group_id) REFERENCES `groups`(id) ON DELETE CASCADE,
